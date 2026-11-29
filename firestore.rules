@@ -129,6 +129,12 @@ service cloud.firestore {
       return (!('cutCount' in d) && !('glueCount' in d)) ||
         (d.cutCount is int && d.cutCount >= 0 && d.glueCount is int && d.glueCount >= 0);
     }
+    // shifts/{sid}.employeeComment: необязательный текст сотрудника при закрытии своей смены.
+    function validShiftComment(d) {
+      return !('employeeComment' in d) ||
+        (d.end is number && d.employeeComment is string &&
+          d.employeeComment.size() > 0 && d.employeeComment.size() <= 1000);
+    }
     match /shifts/{sid} {
       allow read: if isManager() || (signedIn() && resource.data.uid == request.auth.uid);
       allow create: if approved()
@@ -136,15 +142,18 @@ service cloud.firestore {
         && request.resource.data.end == null
         && request.resource.data.bonus == 0
         && validShiftCounts(request.resource.data)
+        && validShiftComment(request.resource.data)
         && request.resource.data.priceCut == expPrice('cut')
         && request.resource.data.priceGlue == expPrice('glue');
-      allow update: if isManager() || (signedIn()
+      allow update: if validShiftComment(request.resource.data) && (
+        (isManager() && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['employeeComment'])) ||
+        (signedIn()
         && resource.data.uid == request.auth.uid
         && resource.data.end == null
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['end', 'cutArea', 'glueArea', 'sum', 'cutCount', 'glueCount'])
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['end', 'cutArea', 'glueArea', 'sum', 'cutCount', 'glueCount', 'employeeComment'])
         && request.resource.data.end is number
         && validShiftCounts(request.resource.data)
-        && sumMatches(request.resource.data));
+        && sumMatches(request.resource.data)));
       allow delete: if isManager();
     }
   }
