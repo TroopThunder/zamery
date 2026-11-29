@@ -537,7 +537,7 @@ html.glass .topbar .iconbtn{-webkit-backdrop-filter:none;backdrop-filter:none;bo
       <div class="chips" id="glassChips"></div>
       <div class="empty" id="lookNote">Выбор сохраняется сам и остаётся при следующем открытии.</div>
     </div>
-    <div class="empty" id="appVersion" style="text-align:center;font-size:12px;padding:4px 0">Версия от 28.11.2026 01:14</div>
+    <div class="empty" id="appVersion" style="text-align:center;font-size:12px;padding:4px 0">Версия от 29.11.2026 21:02</div>
     </section>
   <section id="tab-account" class="hidden" style="flex-direction:column;gap:12px">
     <div class="card">
@@ -890,7 +890,7 @@ const resetWho = () => canResetAll() ? undefined : myId;
 // Сколько ещё можно наклеить: нельзя клеить больше, чем нарезано
 function glueAvailTotal(k){ return Math.max(0, (doneBy("cut")[k] || 0) - (doneBy("glue")[k] || 0)); }
 function canGlueIn(r, k){
-  const q = r.items[k] || 0, d = doneBy("glue", r.id)[k] || 0, l = q - d;
+  const q = r.items[k] || 0, d = Math.max(0, doneBy("glue", r.id)[k] || 0), l = q - d;
   if (l <= 0) return 0;
   const own = Math.max(0, Math.min(q, doneBy("cut", r.id)[k] || 0) - d);   // нарезано именно для этого кабинета
   return Math.max(0, Math.min(l, own + freeCut(k), glueAvailTotal(k)));
@@ -898,6 +898,8 @@ function canGlueIn(r, k){
 async function mark(kind, n, q, opt = {}){
   if (!allowed(kind)) return;
   if (!q) return;
+  const glueRoom = kind === "glue" ? rooms.find(r => r.id === opt.room) : null;
+  if (kind === "glue" && !glueRoom) { toast("Для отметки оклейки выберите кабинет"); return; }
   if (q < 0 && !canResetAll()) {
     const own = doneBy(kind, opt.room || "", myId)[n] || 0;
     if (-q > own) { toast("Можно отменить только свои отметки"); return; }
@@ -906,12 +908,11 @@ async function mark(kind, n, q, opt = {}){
   if (!shift || shift.end) { toast("Сначала откройте смену во вкладке «Моя смена» — без неё отметка не сохранится."); return; }
   if (closingShift) { toast("Дождитесь закрытия смены"); return; }
   if (kind === "glue" && q > 0) {
-    const r = opt.room ? rooms.find(x => x.id === opt.room) : null;
-    const avail = r ? canGlueIn(r, n) : glueAvailTotal(n);
+    const avail = canGlueIn(glueRoom, n);
     if (q > avail) {
       const anyCut = (doneBy("cut")[n] || 0) > 0;
       toast(avail ? `${code(n)}: нарезано только на ${avail} шт — больше наклеить нельзя`
-                  : anyCut ? `${code(n)}: всё нарезанное уже наклеено — дождитесь нарезки` : `${code(n)}: ещё не нарезано — сначала отметьте нарезку`);
+                  : anyCut ? `${code(n)}: для этого кабинета пока нет доступной нарезки` : `${code(n)}: ещё не нарезано — сначала отметьте нарезку`);
       return;
     }
   }
@@ -944,7 +945,8 @@ const who = id => id && id === myId ? "Вы" : (names[id] || "Кто-то");
 const when = t => { const d = new Date(t); return d.toLocaleDateString("ru-RU", {day: "2-digit", month: "2-digit"}) + " " + d.toLocaleTimeString("ru-RU", {hour: "2-digit", minute: "2-digit"}); };
 const roomLabel = id => { const r = rooms.find(x => x.id === id); return r ? `${r.floor} эт., каб. ${r.name}` : "удалённый кабинет"; };
 
-const progView = {cut: "all", glue: "all"}, progFloor = {cut: null, glue: null};
+let cutView = "all";
+const progFloor = {cut: null, glue: null};
 const progFilter = {cut: "work", glue: "work"};
 let showWaitingGlue = false;
 const markLimit = 500;
@@ -977,12 +979,24 @@ function stats3(need, made, kind){
     el("div", {className: "stat"}, el("b", {textContent: Math.max(0, need - made), style: "color:var(--warn)"}), el("span", {textContent: "осталось, шт"})));
 }
 
+function gluedRoomCounts(){
+  const done = {};
+  for (const r of rooms) {
+    const rd = doneBy("glue", r.id);
+    for (const [k, q] of Object.entries(r.items)) {
+      if (q > 0) done[k] = (done[k] || 0) + Math.min(q, Math.max(0, rd[k] || 0));
+    }
+  }
+  return done;
+}
+
 function renderProgress(kind, c){
   const box = $("tab-" + kind); box.innerHTML = "";
-  const done = doneBy(kind);
+  const done = kind === "glue" ? gluedRoomCounts() : doneBy("cut");
   const tlist = Object.values(types).filter(t => c[t.num] || done[t.num]).sort(byType);
-  const need = tlist.reduce((s, t) => s + (c[t.num] || 0), 0);
-  const made = tlist.reduce((s, t) => s + Math.min(done[t.num] || 0, c[t.num] || 0), 0);
+  const keys = kind === "glue" ? Object.keys(c) : tlist.map(t => t.num);
+  const need = keys.reduce((s, k) => s + (c[k] || 0), 0);
+  const made = keys.reduce((s, k) => s + Math.min(done[k] || 0, c[k] || 0), 0);
   const doneArea = tlist.reduce((s, t) => s + Math.min(done[t.num] || 0, c[t.num] || 0) * t.w * t.h / 10000, 0);
   const leftArea = tlist.reduce((s, t) => s + Math.max(0, (c[t.num] || 0) - (done[t.num] || 0)) * t.w * t.h / 10000, 0);
 
@@ -994,15 +1008,22 @@ function renderProgress(kind, c){
       el("span", {}, "Осталось: ", el("b", {textContent: m2(leftArea) + " м²"}))),
     bar(made, need)));
 
-  // подвкладки
-  const refresh = id => { render(); $(id).focus({preventScroll: true}); };
-  const sub = el("div", {className: "tabs progress-switch", role: "group", ariaLabel: "Группировка окон"});
-  for (const [v, label] of [["all", "Общее"], ["rooms", "По этажам и кабинетам"]]) {
-    const b = el("button", {id: `progress-${kind}-${v}`, textContent: label, ariaPressed: String(progView[kind] === v)});
-    b.onclick = () => { progView[kind] = v; refresh(b.id); };
-    sub.append(b);
+  if (kind === "glue") {
+    const loose = Object.values(doneBy("glue", "")).reduce((a, b) => a + Math.max(0, b), 0);
+    if (loose) box.append(el("div", {className: "notice",
+      textContent: `Ранее отмечено без кабинета: ${loose} шт. Плашка показывает прогресс по кабинетам. Старые отметки сохранены в журнале и сменах.`}));
   }
-  box.append(sub);
+
+  const refresh = id => { render(); $(id).focus({preventScroll: true}); };
+  if (kind === "cut") {
+    const sub = el("div", {className: "tabs progress-switch", role: "group", ariaLabel: "Группировка окон"});
+    for (const [v, label] of [["all", "Общее"], ["rooms", "По этажам и кабинетам"]]) {
+      const b = el("button", {id: `progress-cut-${v}`, textContent: label, ariaPressed: String(cutView === v)});
+      b.onclick = () => { cutView = v; refresh(b.id); };
+      sub.append(b);
+    }
+    box.append(sub);
+  }
   const filter = el("div", {className: "tabs progress-switch", role: "group", ariaLabel: "Статус окон"});
   for (const [v, label] of [["work", "В работе"], ["done", "Готовые"]]) {
     const b = el("button", {id: `progress-${kind}-${v}`, textContent: label, ariaPressed: String(progFilter[kind] === v)});
@@ -1021,17 +1042,15 @@ function renderProgress(kind, c){
   if (db && !permitted) box.append(el("div", {className: "notice", textContent: `У вас нет прав отмечать ${kind === "cut" ? "нарезку" : "оклейку"} — только просмотр. Права выдаёт владелец.`}));
   if (permitted && !myShift) box.append(el("div", {className: "notice", textContent: "Чтобы ставить и отменять отметки, откройте смену в меню «Моя смена»."}));
 
-  if (progView[kind] === "all") {
-    if (waiting) box.append(waiting);
-    renderProgressAll(kind, c, box, tlist, done, canMark);
-  } else renderProgressRooms(kind, box, canMark, waiting);
+  if (kind === "cut" && cutView === "all") renderCutAll(c, box, tlist, done, canMark);
+  else renderProgressRooms(kind, box, canMark, waiting);
 }
 
-function renderProgressAll(kind, c, box, tlist, done, canMark){
+function renderCutAll(c, box, tlist, done, canMark){
+  const kind = "cut";
   const rows = tlist.map(t => {
     const n = c[t.num] || 0, d = done[t.num] || 0, left = Math.max(0, n - d);
-    const available = kind === "glue" ? Math.min(left, glueAvailTotal(t.num)) : left;
-    return {t, n, d, left, available};
+    return {t, n, d, left, available: left};
   });
   const visible = progressRows(kind, rows);
   const list = el("div", {className: "card"}, el("h2", {textContent: "По окнам"}));
@@ -1044,7 +1063,6 @@ function renderProgressAll(kind, c, box, tlist, done, canMark){
       plus.onclick = () => {
         const q = Number(qIn.value);
         if (!Number.isInteger(q) || q < 1 || q > markLimit) { toast(`Введите целое количество от 1 до ${markLimit} шт.`); return; }
-        if (kind === "glue" && q > available) { toast(`Можно клеить ${available} шт.`); return; }
         mark(kind, t.num, q);
       };
       const cap = Math.min(available, markLimit);
@@ -1064,7 +1082,6 @@ function renderProgressAll(kind, c, box, tlist, done, canMark){
       el("span", {}, "Нужно ", el("b", {textContent: n})),
       el("span", {className: "done"}, KIND[kind].verb + " ", el("b", {textContent: d})),
       el("span", {className: "left"}, "Осталось ", el("b", {textContent: left})));
-    if (kind === "glue" && available > 0 && available < left) nums.append(el("span", {textContent: `Ждут нарезки ${left - available} шт.`}));
     list.append(el("div", {className: "prow"},
       progressWindow(kind, t.num, t, left, available, d, n),
       nums, bar(d, n),
@@ -1088,8 +1105,9 @@ function floorGlueReady(floorRooms){
     const rd = doneBy("glue", r.id), rc = doneBy("cut", r.id);
     for (const [k, q] of Object.entries(r.items)) {
       if (!(q > 0)) continue;
-      const l = q - (rd[k] || 0); if (l <= 0) continue;
-      const own = Math.min(l, Math.max(0, Math.min(q, rc[k] || 0) - (rd[k] || 0)));
+      const d = Math.max(0, rd[k] || 0);
+      const l = q - d; if (l <= 0) continue;
+      const own = Math.min(l, Math.max(0, Math.min(q, rc[k] || 0) - d));
       ready[k] = (ready[k] || 0) + own;
       if (l > own) looseNeed[k] = (looseNeed[k] || 0) + (l - own);
     }
@@ -1143,7 +1161,8 @@ function renderProgressRooms(kind, box, canMark, waiting){
   for (const r of fr) {
     const rd = doneBy(kind, r.id), reset = doneBy(kind, r.id, resetWho());
     const rows = Object.keys(r.items).filter(k => r.items[k] > 0).sort(byNum).map(k => {
-      const n = r.items[k], d = rd[k] || 0, left = Math.max(0, n - d);
+      const n = r.items[k], d = kind === "glue" ? Math.max(0, rd[k] || 0) : rd[k] || 0;
+      const left = Math.max(0, n - d);
       return {k, n, d, left, available: kind === "glue" ? canGlueIn(r, k) : left};
     });
     if (rows.length) hasWindows = true;
@@ -1204,8 +1223,10 @@ function renderProgressRooms(kind, box, canMark, waiting){
     box.append(card);
   }
   if (!hasVisible) box.append(el("div", {className: "card"}, el("div", {className: "empty", textContent: progressEmpty(kind, hasWindows)})));
-  const loose = Object.values(doneBy(kind, "")).reduce((a, b) => a + b, 0);
-  if (loose > 0) box.append(el("div", {className: "empty", textContent: `${loose} шт. отмечено без кабинета. Они учтены в разделе «Общее».`}));
+  if (kind === "cut") {
+    const loose = Object.values(doneBy("cut", "")).reduce((a, b) => a + b, 0);
+    if (loose > 0) box.append(el("div", {className: "empty", textContent: `${loose} шт. отмечено без кабинета. Они учтены в разделе «Общее».`}));
+  }
 }
 
 let pinned = null;
