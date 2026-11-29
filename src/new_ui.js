@@ -138,21 +138,29 @@ async function openShift(){
   catch(e) { toast(String(e.code).includes("permission") ? "Не удалось открыть смену. Возможно, владелец ещё не указал цены." : errMsg(e)); }
 }
 let closingShift = false, pendingMarks = 0;
+let shiftCommentDraft = null;
+const shiftCommentLimit = 1000;
 async function closeShift(){
   const s = myShift; if (!s || closingShift) return;
   if (pendingMarks) { toast("Дождитесь сохранения отметок и закройте смену снова."); return; }
+  const comment = shiftCommentDraft?.id === s.id ? shiftCommentDraft.text.trim() : "";
   closingShift = true;
+  renderShift();
   try {
-    await finishShift(s);
+    await finishShift(s, comment);
+    if (shiftCommentDraft?.id === s.id) shiftCommentDraft = null;
     toast("Смена закрыта");
   } catch(e) { toast(errMsg(e)); }
-  finally { closingShift = false; }
+  finally { closingShift = false; renderShift(); }
 }
-async function finishShift(s){
+async function finishShift(s, employeeComment = ""){
     const w = await loadShiftWork(s, true);
     const cutArea = Math.round(w.cut * 10000) / 10000, glueArea = Math.round(w.glue * 10000) / 10000;
     const sum = Math.round((cutArea * s.priceCut + glueArea * s.priceGlue) * 100) / 100;
-    await F.updateDoc(F.doc(fs, "shifts/" + s.id), {end: Date.now(), cutArea, glueArea, sum, cutCount:w.cutCount, glueCount:w.glueCount});
+    await F.updateDoc(F.doc(fs, "shifts/" + s.id), {
+      end: Date.now(), cutArea, glueArea, sum, cutCount: w.cutCount, glueCount: w.glueCount,
+      ...(employeeComment ? {employeeComment} : {})
+    });
 }
 
 function reportVolume(count, area){
@@ -174,7 +182,10 @@ function shiftStats(s){
       bonus > 0 ? el("span", {}, "Бонус ", el("b", {textContent: `+${money(bonus)} ₽`})) : "",
       bonus < 0 ? el("span", {className: "left"}, "Штраф ", el("b", {textContent: `−${money(-bonus)} ₽`})) : "",
       el("span", {className: "done"}, "Итого ", el("b", {textContent: pay == null ? "Считаем…" : `${money(pay + bonus)} ₽`}))),
-    s.bonusNote ? el("div", {className: "empty", textContent: (bonus < 0 ? "Причина штрафа: " : "Комментарий к бонусу: ") + s.bonusNote}) : "");
+    s.bonusNote ? el("div", {className: "empty", textContent: (bonus < 0 ? "Причина штрафа: " : "Комментарий к бонусу: ") + s.bonusNote}) : "",
+    typeof s.employeeComment === "string" && s.employeeComment ? el("div", {},
+      el("b", {textContent: "Комментарий сотрудника"}),
+      el("div", {className: "shift-comment", textContent: s.employeeComment})) : "");
 }
 
 const legacyCounts = new Map();
@@ -270,12 +281,23 @@ function renderShift(){
     const b = el("button", {textContent: "Открыть смену"}); b.onclick = openShift;
     card.append(b);
   } else {
+    const id = myShift.id;
+    const comment = el("textarea", {
+      id: "shiftComment", rows: 3, maxLength: shiftCommentLimit, disabled: closingShift,
+      value: shiftCommentDraft?.id === id ? shiftCommentDraft.text : ""
+    });
+    comment.setAttribute("aria-describedby", "shiftCommentHint");
+    comment.oninput = () => { shiftCommentDraft = {id, text: comment.value}; };
     card.append(el("h2", {textContent: "Смена открыта"}),
       el("div", {className: "pnums"}, el("span", {}, "Начало ", el("b", {textContent: dateTime(myShift.start)})), el("span", {}, "Идёт ", el("b", {textContent: dur(Date.now() - myShift.start)}))),
-      shiftStats(myShift));
+      shiftStats(myShift),
+      el("label", {htmlFor: comment.id, textContent: "Комментарий для руководства"}),
+      comment,
+      el("div", {className: "empty", id: "shiftCommentHint", textContent: "Необязательно. Сохранится при закрытии смены."}));
     const row = el("div", {className: "row"});
     const ref = el("button", {className: "sec", textContent: "Обновить"}); ref.onclick = () => scheduleShiftWork(0);
-    const b = el("button", {textContent: "Закрыть смену"}); b.onclick = () => confirmTap(b, closeShift);
+    const b = el("button", {textContent: closingShift ? "Закрываю смену…" : "Закрыть смену", disabled: closingShift});
+    b.onclick = () => confirmTap(b, closeShift);
     row.append(b, ref); card.append(row);
   }
   box.append(card);

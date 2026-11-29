@@ -22,7 +22,7 @@ html.glass .backdrop{background:rgba(10,14,18,.25);-webkit-backdrop-filter:blur(
   html.glass .window-added::backdrop{background:rgba(10,14,18,.28);-webkit-backdrop-filter:blur(calc(var(--glass-blur) * .45));backdrop-filter:blur(calc(var(--glass-blur) * .45))}
 }
 /* мелкие элементы внутри панелей: только прозрачность (так быстрее на телефоне) */
-html.glass input,html.glass select,html.glass .chip,html.glass .type,html.glass .member .chips label{
+html.glass input,html.glass select,html.glass textarea,html.glass .chip,html.glass .type,html.glass .member .chips label{
   background:rgba(var(--glass-field),calc(var(--glass-alpha) * .8));border-color:var(--glass-edge)}
 html.glass .chip[aria-pressed="true"]{background:var(--ink);border-color:var(--ink)}
 html.glass button.sec{background:rgba(var(--glass-tint),.25);border-color:var(--glass-edge)}

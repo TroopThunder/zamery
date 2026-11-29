@@ -98,7 +98,9 @@ h2{font:600 16px/1.3 var(--display);margin:0;text-wrap:balance}
 .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .grow{flex:1;min-width:0}
 label{font-size:13px;color:var(--muted)}
-input,select{font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:10px 12px;min-width:0}
+input,select,textarea{font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:10px 12px;min-width:0}
+textarea{width:100%;resize:vertical}
+.shift-comment{white-space:pre-wrap;overflow-wrap:anywhere}
 input:focus-visible,select:focus-visible,button:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 button{font:600 15px/1.2 var(--body);border:1px solid transparent;border-radius:10px;padding:10px 14px;background:var(--accent);color:var(--accent-ink);cursor:pointer}
 button.sec{background:transparent;color:var(--ink);border-color:var(--line)}
@@ -306,7 +308,7 @@ html.glass .backdrop{background:rgba(10,14,18,.25);-webkit-backdrop-filter:blur(
   html.glass .window-added::backdrop{background:rgba(10,14,18,.28);-webkit-backdrop-filter:blur(calc(var(--glass-blur) * .45));backdrop-filter:blur(calc(var(--glass-blur) * .45))}
 }
 /* мелкие элементы внутри панелей: только прозрачность (так быстрее на телефоне) */
-html.glass input,html.glass select,html.glass .chip,html.glass .type,html.glass .member .chips label{
+html.glass input,html.glass select,html.glass textarea,html.glass .chip,html.glass .type,html.glass .member .chips label{
   background:rgba(var(--glass-field),calc(var(--glass-alpha) * .8));border-color:var(--glass-edge)}
 html.glass .chip[aria-pressed="true"]{background:var(--ink);border-color:var(--ink)}
 html.glass button.sec{background:rgba(var(--glass-tint),.25);border-color:var(--glass-edge)}
@@ -537,7 +539,7 @@ html.glass .topbar .iconbtn{-webkit-backdrop-filter:none;backdrop-filter:none;bo
       <div class="chips" id="glassChips"></div>
       <div class="empty" id="lookNote">Выбор сохраняется сам и остаётся при следующем открытии.</div>
     </div>
-    <div class="empty" id="appVersion" style="text-align:center;font-size:12px;padding:4px 0">Версия от 29.11.2026 21:16</div>
+    <div class="empty" id="appVersion" style="text-align:center;font-size:12px;padding:4px 0">Версия от 29.11.2026 21:31</div>
     </section>
   <section id="tab-account" class="hidden" style="flex-direction:column;gap:12px">
     <div class="card">
@@ -1433,7 +1435,7 @@ function el(tag, props = {}, ...kids){ const e = document.createElement(tag); Ob
 // Перерисовка не должна сбивать то, что человек сейчас вводит (данные коллег приходят в любой момент)
 function render(){
   const a = document.activeElement;
-  const keep = a && a.id && (a.tagName === "INPUT" || a.tagName === "SELECT") ? {id: a.id, v: a.value, s: a.selectionStart, e: a.selectionEnd} : null;
+  const keep = a && a.id && (a.tagName === "INPUT" || a.tagName === "SELECT" || a.tagName === "TEXTAREA") ? {id: a.id, v: a.value, s: a.selectionStart, e: a.selectionEnd} : null;
   isRendering = true;
   try {
     renderAll();
@@ -1696,21 +1698,29 @@ async function openShift(){
   catch(e) { toast(String(e.code).includes("permission") ? "Не удалось открыть смену. Возможно, владелец ещё не указал цены." : errMsg(e)); }
 }
 let closingShift = false, pendingMarks = 0;
+let shiftCommentDraft = null;
+const shiftCommentLimit = 1000;
 async function closeShift(){
   const s = myShift; if (!s || closingShift) return;
   if (pendingMarks) { toast("Дождитесь сохранения отметок и закройте смену снова."); return; }
+  const comment = shiftCommentDraft?.id === s.id ? shiftCommentDraft.text.trim() : "";
   closingShift = true;
+  renderShift();
   try {
-    await finishShift(s);
+    await finishShift(s, comment);
+    if (shiftCommentDraft?.id === s.id) shiftCommentDraft = null;
     toast("Смена закрыта");
   } catch(e) { toast(errMsg(e)); }
-  finally { closingShift = false; }
+  finally { closingShift = false; renderShift(); }
 }
-async function finishShift(s){
+async function finishShift(s, employeeComment = ""){
     const w = await loadShiftWork(s, true);
     const cutArea = Math.round(w.cut * 10000) / 10000, glueArea = Math.round(w.glue * 10000) / 10000;
     const sum = Math.round((cutArea * s.priceCut + glueArea * s.priceGlue) * 100) / 100;
-    await F.updateDoc(F.doc(fs, "shifts/" + s.id), {end: Date.now(), cutArea, glueArea, sum, cutCount:w.cutCount, glueCount:w.glueCount});
+    await F.updateDoc(F.doc(fs, "shifts/" + s.id), {
+      end: Date.now(), cutArea, glueArea, sum, cutCount: w.cutCount, glueCount: w.glueCount,
+      ...(employeeComment ? {employeeComment} : {})
+    });
 }
 
 function reportVolume(count, area){
@@ -1732,7 +1742,10 @@ function shiftStats(s){
       bonus > 0 ? el("span", {}, "Бонус ", el("b", {textContent: `+${money(bonus)} ₽`})) : "",
       bonus < 0 ? el("span", {className: "left"}, "Штраф ", el("b", {textContent: `−${money(-bonus)} ₽`})) : "",
       el("span", {className: "done"}, "Итого ", el("b", {textContent: pay == null ? "Считаем…" : `${money(pay + bonus)} ₽`}))),
-    s.bonusNote ? el("div", {className: "empty", textContent: (bonus < 0 ? "Причина штрафа: " : "Комментарий к бонусу: ") + s.bonusNote}) : "");
+    s.bonusNote ? el("div", {className: "empty", textContent: (bonus < 0 ? "Причина штрафа: " : "Комментарий к бонусу: ") + s.bonusNote}) : "",
+    typeof s.employeeComment === "string" && s.employeeComment ? el("div", {},
+      el("b", {textContent: "Комментарий сотрудника"}),
+      el("div", {className: "shift-comment", textContent: s.employeeComment})) : "");
 }
 
 const legacyCounts = new Map();
@@ -1828,12 +1841,23 @@ function renderShift(){
     const b = el("button", {textContent: "Открыть смену"}); b.onclick = openShift;
     card.append(b);
   } else {
+    const id = myShift.id;
+    const comment = el("textarea", {
+      id: "shiftComment", rows: 3, maxLength: shiftCommentLimit, disabled: closingShift,
+      value: shiftCommentDraft?.id === id ? shiftCommentDraft.text : ""
+    });
+    comment.setAttribute("aria-describedby", "shiftCommentHint");
+    comment.oninput = () => { shiftCommentDraft = {id, text: comment.value}; };
     card.append(el("h2", {textContent: "Смена открыта"}),
       el("div", {className: "pnums"}, el("span", {}, "Начало ", el("b", {textContent: dateTime(myShift.start)})), el("span", {}, "Идёт ", el("b", {textContent: dur(Date.now() - myShift.start)}))),
-      shiftStats(myShift));
+      shiftStats(myShift),
+      el("label", {htmlFor: comment.id, textContent: "Комментарий для руководства"}),
+      comment,
+      el("div", {className: "empty", id: "shiftCommentHint", textContent: "Необязательно. Сохранится при закрытии смены."}));
     const row = el("div", {className: "row"});
     const ref = el("button", {className: "sec", textContent: "Обновить"}); ref.onclick = () => scheduleShiftWork(0);
-    const b = el("button", {textContent: "Закрыть смену"}); b.onclick = () => confirmTap(b, closeShift);
+    const b = el("button", {textContent: closingShift ? "Закрываю смену…" : "Закрыть смену", disabled: closingShift});
+    b.onclick = () => confirmTap(b, closeShift);
     row.append(b, ref); card.append(row);
   }
   box.append(card);
