@@ -21,8 +21,8 @@ function renderMe(){
   $("navShift").classList.toggle("hidden", !me);
 }
 
-function myPrices(){
-  const r = rates[myId] || {};
+function pricesFor(uid){
+  const r = rates[uid] || {};
   return {cut: r.cut != null ? r.cut : (prices.cut || 0), glue: r.glue != null ? r.glue : (prices.glue || 0)};
 }
 // Закрытая смена считается по объёму, зафиксированному при закрытии (так оплата не меняется,
@@ -131,7 +131,7 @@ async function loadAllWork(){
 async function openShift(){
   if (myShift) return;
   if (!amOwner && !pricesLoaded) { toast("Подождите, загружаю цены…"); return; }
-  const pr = myPrices();
+  const pr = pricesFor(myId);
   const ref = F.doc(F.collection(fs, "shifts"));
   const body = {uid: myId, name: me.name, start: Date.now(), end: null, priceCut: pr.cut, priceGlue: pr.glue, bonus: 0, bonusNote: "", cutArea: 0, glueArea: 0, sum: 0};
   try { await F.setDoc(ref, body); toast("Смена открыта — можно работать"); }
@@ -261,7 +261,7 @@ function renderShift(){
   const box = $("shiftDetails"); box.replaceChildren();
   const card = el("div", {className: "card"});
   if (!myShift) {
-    const pr = myPrices();
+    const pr = pricesFor(myId);
     card.append(el("h2", {textContent: "Смена закрыта"}),
       el("div", {className: "empty", textContent: "Откройте смену перед началом работы. Все отметки нарезки и оклейки запишутся в неё, а при закрытии вы увидите время, объём и сумму."}),
       el("div", {className: "pnums"},
@@ -343,17 +343,24 @@ function renderAdmin(){
       chips.append(el("label", {htmlFor: cb.id}, cb, ROLE[key]));
     }
     const ur = rates[id] || {};
-    const rc = el("input", {value: ur.cut ?? "", inputMode: "decimal", placeholder: `стандартная ${money(prices.cut)}`, id: `rc-${id}`});
-    const rg = el("input", {value: ur.glue ?? "", inputMode: "decimal", placeholder: `стандартная ${money(prices.glue)}`, id: `rg-${id}`});
-    // какая ставка действует сейчас: своя или стандартная (стандартная подставляется сама, вводить её не нужно)
-    const eff = (k, own) => own != null ? `${money(own)} ₽/м² (своя)` : `${money(prices[k] || 0)} ₽/м² (стандартная)`;
-    const effLine = el("div", {className: "pnums"}, el("span", {}, "Сейчас считается: нарезка ", el("b", {textContent: eff("cut", ur.cut)})), el("span", {}, "оклейка ", el("b", {textContent: eff("glue", ur.glue)})));
+    const effective = pricesFor(id);
+    const rc = el("input", {value: effective.cut, inputMode: "decimal", id: `rc-${id}`});
+    const rg = el("input", {value: effective.glue, inputMode: "decimal", id: `rg-${id}`});
     const back = el("button", {className: "link", textContent: "Вернуть стандартные"});
     back.classList.toggle("hidden", ur.cut == null && ur.glue == null);
     back.onclick = async () => { try { await F.deleteDoc(F.doc(fs, "rates/" + id)); toast("Теперь у сотрудника стандартные ставки"); } catch(e) { toast(errMsg(e)); } };
     const rs = el("button", {className: "sec", textContent: "Сохранить ставки"});
     // личные ставки лежат отдельно (rates/<id>): их видят только руководство и сам сотрудник
-    rs.onclick = async () => { try { await F.setDoc(F.doc(fs, "rates/" + id), {cut: numOrNull(rc.value), glue: numOrNull(rg.value)}); toast("Ставки сохранены для новых смен"); } catch(e) { toast(errMsg(e)); } };
+    rs.onclick = async () => {
+      const cut = numOrNull(rc.value), glue = numOrNull(rg.value);
+      // Подставленная стандартная цена остаётся стандартной при сохранении другого поля.
+      const patch = {
+        cut: cut === effective.cut ? ur.cut ?? null : cut,
+        glue: glue === effective.glue ? ur.glue ?? null : glue
+      };
+      try { await F.setDoc(F.doc(fs, "rates/" + id), patch); toast("Ставки сохранены для новых смен"); }
+      catch(e) { toast(errMsg(e)); }
+    };
     const del = el("button", {className: "link", textContent: "Удалить сотрудника"});
     del.onclick = () => confirmTap(del, async () => { try { await F.deleteDoc(ref); toast("Сотрудник удалён"); } catch(e) { toast(errMsg(e)); } });
     // у владельца вместо галочек — пояснение; кнопки удаления нет
@@ -366,9 +373,8 @@ function renderAdmin(){
         el("span", {className: "pill" + (isOwn || u.approved ? " ok" : ""), textContent: isOwn ? "★" : u.emailPending ? "подтверждает почту" : u.approved ? "работает" : "ждёт доступа"})),
       ...rights,
       el("div", {className: "grid2"},
-        el("div", {}, el("label", {htmlFor: rc.id, textContent: "Своя ставка: нарезка"}), rc),
-        el("div", {}, el("label", {htmlFor: rg.id, textContent: "Своя ставка: оклейка"}), rg)),
-      effLine,
+        el("div", {}, el("label", {htmlFor: rc.id, textContent: "Нарезка, ₽/м²"}), rc),
+        el("div", {}, el("label", {htmlFor: rg.id, textContent: "Оклейка, ₽/м²"}), rg)),
       el("div", {className: "row"}, rs, back, el("span", {className: "grow"}), ...(isOwn ? [] : [del]))));
   }
   box.append(uc);
