@@ -6,14 +6,22 @@ let renameTarget = null, roomQuery = "";
 function afterRender(){
   applyTabAccess();
   const m = allowed("measure");
+  const r = room();
   // без права «Замер» не показываем поля ввода и кнопки, которые всё равно не работают
-  $("roomTools").classList.toggle("hidden", !m || !room());
+  $("roomTools").classList.toggle("hidden", !m || !r);
+  $("roomActions").classList.toggle("hidden", !m || !r);
+  if (renameTarget === "room" && (!m || !r)) $("renameBox").classList.add("hidden");
   if (!m) document.querySelectorAll("#roomItems .qty button").forEach(b => b.remove());
-  $("roomRename").classList.toggle("hidden", !m || !room());
   $("objRename").classList.toggle("hidden", !m || !curObj);
   $("floorTools").classList.toggle("hidden", !m || curFloor === null);
   // удалять кабинеты может только руководство (так же проверяет база)
-  $("roomDel").classList.toggle("hidden", !room() || !isManager());
+  const del = $("roomDel"), path = r ? roomPath(r.id) : "";
+  del.classList.toggle("hidden", !isManager());
+  if (del.dataset.room !== path) {
+    del.dataset.room = path;
+    delete del.dataset.sure;
+    del.textContent = "Удалить кабинет";
+  }
   renderRoomSearch();
   // заработок за текущую смену прямо во вкладках нарезки и оклейки
   if (myShift) for (const kind of ["cut", "glue"]) $("tab-" + kind).prepend(shiftBanner());
@@ -77,7 +85,7 @@ function openRename(kind){
   $("renameBox").classList.remove("hidden"); $("renameInput").focus(); $("renameInput").select();
 }
 $("floorRename").onclick = () => openRename("floor");
-$("roomRename").onclick = () => { openRename("room"); $("renameBox").scrollIntoView({block: "center"}); };
+$("roomRename").onclick = () => openRename("room");
 $("renameCancel").onclick = () => $("renameBox").classList.add("hidden");
 $("renameInput").addEventListener("keydown", e => { if (e.key === "Enter") $("renameGo").click(); });
 $("renameGo").onclick = async () => {

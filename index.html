@@ -452,11 +452,12 @@ html.glass .topbar .iconbtn{-webkit-backdrop-filter:none;backdrop-filter:none;bo
         <input id="roomNewName" class="grow" placeholder="Номер кабинета, например 205">
         <button id="roomCreate">Добавить</button>
       </div>
-    </div>
-    <div class="notice hidden" id="renameBox" style="display:flex;flex-direction:column;gap:8px">
-      <label for="renameInput" id="renameLabel"></label>
-      <input id="renameInput" autocomplete="off">
-      <div class="row"><button id="renameGo">Сохранить</button><button class="sec" id="renameCancel">Отмена</button></div>
+      <div class="row hidden" id="roomActions"><button class="link" id="roomRename">Переименовать кабинет</button><button class="link hidden" id="roomDel">Удалить кабинет</button></div>
+      <div class="notice hidden" id="renameBox" style="display:flex;flex-direction:column;gap:8px">
+        <label for="renameInput" id="renameLabel"></label>
+        <input id="renameInput" autocomplete="off">
+        <div class="row"><button id="renameGo">Сохранить</button><button class="sec" id="renameCancel">Отмена</button></div>
+      </div>
     </div>
     <div class="card hidden" id="roomCard">
       <h2 id="roomTitle">Кабинет</h2>
@@ -485,13 +486,12 @@ html.glass .topbar .iconbtn{-webkit-backdrop-filter:none;backdrop-filter:none;bo
     </details>
 
     <details class="card measure-tools hidden" id="roomTools">
-      <summary>Действия с кабинетом</summary>
+      <summary>Копирование окон</summary>
       <div class="row">
         <label for="copyFrom">Скопировать окна из кабинета</label>
         <select id="copyFrom" class="grow"></select>
         <button class="sec" id="copyBtn">Скопировать</button>
       </div>
-      <div class="row"><button class="link hidden" id="roomRename">Переименовать</button><button class="link" id="roomDel">Удалить кабинет</button></div>
     </details>
   </section>
 
@@ -537,7 +537,7 @@ html.glass .topbar .iconbtn{-webkit-backdrop-filter:none;backdrop-filter:none;bo
       <div class="chips" id="glassChips"></div>
       <div class="empty" id="lookNote">Выбор сохраняется сам и остаётся при следующем открытии.</div>
     </div>
-    <div class="empty" id="appVersion" style="text-align:center;font-size:12px;padding:4px 0">Версия от 29.11.2026 21:09</div>
+    <div class="empty" id="appVersion" style="text-align:center;font-size:12px;padding:4px 0">Версия от 29.11.2026 21:16</div>
     </section>
   <section id="tab-account" class="hidden" style="flex-direction:column;gap:12px">
     <div class="card">
@@ -1330,24 +1330,6 @@ function showWindowAdded(oid, rid, label, w, h){
   $("windowAdded").showModal();
   return true;
 }
-function showPendingWindowAdded(oid, rid, w, h, label = "Сохраняю…"){
-  if (!canShowWindowAdded(oid, rid)) return false;
-  $("windowAddedTitle").textContent = "Сохраняю окно…";
-  $("windowAddedCode").textContent = label;
-  $("windowAddedSize").textContent = w > 0 && h > 0 ? `${cm(w)} × ${cm(h)} см` : "";
-  $("windowAdded").showModal();
-  return true;
-}
-function finishPendingWindowAdded(oid, rid, label, w, h){
-  rememberWindowCode(oid, label);
-  if ($("windowAdded").open) {
-    $("windowAddedTitle").textContent = "Окно добавлено";
-    $("windowAddedCode").textContent = label;
-    $("windowAddedSize").textContent = w > 0 && h > 0 ? `${cm(w)} × ${cm(h)} см` : "";
-  } else if (!canShowWindowAdded(oid, rid)) {
-    toast(`Добавлено: ${label}`);
-  }
-}
 async function onAddSize(){
   if (sizeSaving) return;
   hideMatch();   // старая подсказка «похоже на…» больше не нужна
@@ -1367,17 +1349,14 @@ async function addNew(w, h){
   const oid = curObj;
   sizeSaving = true;
   const optimisticId = beginOptimisticRoomChange(oid, r.id, Math.max(0, ...Object.keys(types).map(Number)) + 1, 1);
-  const pendingShown = showPendingWindowAdded(oid, r.id, w, h);
   render();
   try {
     const saved = await createType(w, h, oid, r);
     if (optimisticId) settleOptimisticRoomChange(optimisticId, true, saved);
     if (curObj === oid && curRoomId === r.id) clearInputs();
-    if (pendingShown) finishPendingWindowAdded(oid, r.id, saved.label, w, h);
-    else showWindowAdded(oid, r.id, saved.label, w, h);
+    showWindowAdded(oid, r.id, saved.label, w, h);
   } catch(e) {
     if (optimisticId) settleOptimisticRoomChange(optimisticId, false);
-    if (pendingShown && $("windowAdded").open) $("windowAdded").close();
     toast(errMsg(e));
   }
   finally { sizeSaving = false; render(); }
@@ -1387,22 +1366,18 @@ async function addKnownSize(n, {clearDraft = true, showAdded = true} = {}){
   const oid = curObj, rid = curRoomId, label = code(n), t = types[n];
   sizeSaving = true;
   const optimisticId = beginOptimisticRoomChange(oid, rid, n, 1);
-  const pendingShown = showAdded && showPendingWindowAdded(oid, rid, t?.w, t?.h, label);
   render();
   try {
     const savedItems = await addToRoom(n);
     if (savedItems) {
       if (optimisticId) settleOptimisticRoomChange(optimisticId, true, {num: Number(n), target: Number(savedItems[n]) || 0});
       if (clearDraft && curObj === oid && curRoomId === rid) { hideMatch(); clearInputs(); }
-      if (pendingShown) finishPendingWindowAdded(oid, rid, label, t?.w, t?.h);
-      else if (showAdded) showWindowAdded(oid, rid, label, t?.w, t?.h);
+      if (showAdded) showWindowAdded(oid, rid, label, t?.w, t?.h);
     } else {
       if (optimisticId) settleOptimisticRoomChange(optimisticId, false);
-      if (pendingShown && $("windowAdded").open) $("windowAdded").close();
     }
   } catch(e) {
     if (optimisticId) settleOptimisticRoomChange(optimisticId, false);
-    if (pendingShown && $("windowAdded").open) $("windowAdded").close();
     toast(errMsg(e));
   } finally {
     sizeSaving = false; render();
@@ -1481,7 +1456,7 @@ function renderAll(){
   const has = !!curObj;
   for (const id of ["tabs", "tab-measure", "tab-types", "tab-cut", "tab-glue", "tab-summary"]) $(id).style.opacity = has ? "" : ".4";
   $("tabs").style.pointerEvents = has ? "" : "none";
-  for (const b of document.querySelectorAll("#objNewBtn,#objCreate,#addSize,#copyBtn,#roomDel,#floorCreate,#roomCreate")) b.disabled = !allowed("measure");
+  for (const b of document.querySelectorAll("#objNewBtn,#objCreate,#addSize,#copyBtn,#floorCreate,#roomCreate")) b.disabled = !allowed("measure");
 
   // этажи
   const fc = $("floorChips"); fc.innerHTML = "";
@@ -1518,7 +1493,6 @@ function renderAll(){
   $("roomTitle").textContent = r ? `Кабинет ${r.name}` : "Кабинет";
   $("roomCard").classList.toggle("hidden", !r || !allowed("measure"));
   $("roomList").classList.toggle("hidden", !r);
-  $("roomDel").classList.toggle("hidden", !r || !allowed("measure"));
   const ri = $("roomItems"); ri.innerHTML = "";
   if (r) {
     const nums = Object.keys(r.items).filter(n => r.items[n] > 0).sort(byCode);
@@ -2127,14 +2101,22 @@ let renameTarget = null, roomQuery = "";
 function afterRender(){
   applyTabAccess();
   const m = allowed("measure");
+  const r = room();
   // без права «Замер» не показываем поля ввода и кнопки, которые всё равно не работают
-  $("roomTools").classList.toggle("hidden", !m || !room());
+  $("roomTools").classList.toggle("hidden", !m || !r);
+  $("roomActions").classList.toggle("hidden", !m || !r);
+  if (renameTarget === "room" && (!m || !r)) $("renameBox").classList.add("hidden");
   if (!m) document.querySelectorAll("#roomItems .qty button").forEach(b => b.remove());
-  $("roomRename").classList.toggle("hidden", !m || !room());
   $("objRename").classList.toggle("hidden", !m || !curObj);
   $("floorTools").classList.toggle("hidden", !m || curFloor === null);
   // удалять кабинеты может только руководство (так же проверяет база)
-  $("roomDel").classList.toggle("hidden", !room() || !isManager());
+  const del = $("roomDel"), path = r ? roomPath(r.id) : "";
+  del.classList.toggle("hidden", !isManager());
+  if (del.dataset.room !== path) {
+    del.dataset.room = path;
+    delete del.dataset.sure;
+    del.textContent = "Удалить кабинет";
+  }
   renderRoomSearch();
   // заработок за текущую смену прямо во вкладках нарезки и оклейки
   if (myShift) for (const kind of ["cut", "glue"]) $("tab-" + kind).prepend(shiftBanner());
@@ -2198,7 +2180,7 @@ function openRename(kind){
   $("renameBox").classList.remove("hidden"); $("renameInput").focus(); $("renameInput").select();
 }
 $("floorRename").onclick = () => openRename("floor");
-$("roomRename").onclick = () => { openRename("room"); $("renameBox").scrollIntoView({block: "center"}); };
+$("roomRename").onclick = () => openRename("room");
 $("renameCancel").onclick = () => $("renameBox").classList.add("hidden");
 $("renameInput").addEventListener("keydown", e => { if (e.key === "Enter") $("renameGo").click(); });
 $("renameGo").onclick = async () => {
@@ -2623,8 +2605,22 @@ $("roomCreate").onclick = async () => {
   } catch(e) { toast(errMsg(e)); }
   finally { creatingRoom = false; }
 };
-$("roomDel").onclick = function(){ const r = room(); if (!r) return; confirmTap(this, async () => {
-  try { await db.doc(roomPath(r.id)).delete(); rooms = rooms.filter(x => x.id !== r.id); curRoomId = null; render(); toast("Кабинет удалён"); } catch(e) { toast(errMsg(e)); } }); };
+$("roomDel").onclick = function(){
+  const r = room(), oid = curObj;
+  if (!r || !allowed("measure") || !isManager()) return;
+  confirmTap(this, async () => {
+    try {
+      await db.doc(roomPath(r.id)).delete();
+      if (curObj === oid) {
+        baseRooms = baseRooms.filter(x => x.id !== r.id);
+        rebuildRooms();
+        if (curRoomId === r.id) curRoomId = null;
+        render();
+      }
+      toast("Кабинет удалён");
+    } catch(e) { toast(errMsg(e)); }
+  });
+};
 $("copyBtn").onclick = async () => {
   const r = room(), src = rooms.find(x => x.id === $("copyFrom").value); if (!r || !src) return;
   const changes = Object.fromEntries(Object.entries(src.items).filter(([, q]) => q > 0));
