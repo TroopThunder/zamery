@@ -1,0 +1,13 @@
+{
+  "indexes": [
+    {
+      "collectionGroup": "log",
+      "queryScope": "COLLECTION_GROUP",
+      "fields": [
+        { "fieldPath": "by", "order": "ASCENDING" },
+        { "fieldPath": "shift", "order": "ASCENDING" }
+      ]
+    }
+  ],
+  "fieldOverrides": []
+}

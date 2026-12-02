@@ -1,5 +1,5 @@
-# Автозагрузка правил базы в Firebase.
-# Срабатывает, когда в ветке main меняется firestore.rules,
+# Автозагрузка правил и индексов базы в Firebase.
+# Срабатывает, когда в ветке main меняется конфигурация Firestore,
 # или вручную: вкладка Actions → «Загрузка правил в Firebase» → Run workflow.
 name: Загрузка правил в Firebase
 
@@ -8,6 +8,7 @@ on:
     branches: [main]
     paths:
       - firestore.rules
+      - firestore.indexes.json
       - firebase.json
   workflow_dispatch:
 
@@ -18,6 +19,7 @@ concurrency:
 jobs:
   deploy:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
 
@@ -35,6 +37,32 @@ jobs:
           fi
           printf '%s' "$SA" > "$RUNNER_TEMP/sa.json"
           echo "GOOGLE_APPLICATION_CREDENTIALS=$RUNNER_TEMP/sa.json" >> "$GITHUB_ENV"
+          echo "CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE=$RUNNER_TEMP/sa.json" >> "$GITHUB_ENV"
+
+      - name: Проверить базу и выпущенные индексы
+        run: |
+          gcloud firestore databases describe --database='(default)' --project=window-5b98a --format='value(type,databaseEdition,locationId)'
+          gcloud firestore indexes composite list --database='(default)' --project=window-5b98a --format='table(name,queryScope,state)'
+
+      - name: Загрузить индексы
+        run: npx --yes firebase-tools@13 deploy --only firestore:indexes --project window-5b98a --non-interactive
+
+      - name: Дождаться готовности индекса смен
+        run: |
+          for attempt in $(seq 1 48); do
+            indexes=$(gcloud firestore indexes composite list --database='(default)' --project=window-5b98a --format=json)
+            if jq -e --slurpfile config firestore.indexes.json '
+              any(.[]; .state == "READY" and (.name | contains("/collectionGroups/log/"))
+                and .queryScope == $config[0].indexes[0].queryScope
+                and ([.fields[] | select(.fieldPath != "__name__")] == $config[0].indexes[0].fields))
+            ' <<< "$indexes" > /dev/null; then
+              echo "Индекс смен готов."
+              exit 0
+            fi
+            sleep 15
+          done
+          echo "Индекс смен не перешёл в READY."
+          exit 1
 
       - name: Загрузить правила
         run: npx --yes firebase-tools@13 deploy --only firestore:rules --project window-5b98a --non-interactive

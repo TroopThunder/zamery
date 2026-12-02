@@ -24,6 +24,22 @@ service cloud.firestore {
     }
     // «Управление»: владелец или сотрудник с правом manager
     function isManager() { return isOwner() || (approved() && 'manager' in meDoc().get('roles', [])); }
+    // objectAssignments/{uid}: objectIds is the manager-controlled list of object IDs.
+    // During rollout, a missing document preserves access for existing staff.
+    function assignmentPath(uid) { return /databases/$(database)/documents/objectAssignments/$(uid); }
+    function hasAssignment() { return exists(assignmentPath(request.auth.uid)); }
+    function canAccessObject(oid) {
+      return isManager() || (approved() && (!hasAssignment() || oid in get(assignmentPath(request.auth.uid)).data.objectIds));
+    }
+    function validObjectRename() {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name'])
+        && request.resource.data.name is string && request.resource.data.name.size() > 0;
+    }
+    function validAssignment(d) {
+      return d.keys().hasOnly(['objectIds']) && d.objectIds is list
+        && d.objectIds.toSet().size() == d.objectIds.size();
+    }
+    function shiftPath(sid) { return /databases/$(database)/documents/shifts/$(sid); }
     function priceDoc() { return get(/databases/$(database)/documents/settings/prices).data; }
     // Цена за м² для смены: личная ставка сотрудника, если задана, иначе стандартная
     function rateDoc() { return /databases/$(database)/documents/rates/$(request.auth.uid); }
@@ -34,10 +50,25 @@ service cloud.firestore {
 
     // Отметка относится к открытой смене текущего сотрудника.
     function ownOpenShift(sid) {
-      let p = /databases/$(database)/documents/shifts/$(sid);
+      let p = shiftPath(sid);
       return sid is string && exists(p)
         && get(p).data.uid == request.auth.uid && get(p).data.end == null
         && getAfter(p).data.end == null;
+    }
+    // New shifts store the verified area of one window in square centimetres.
+    function validUnitArea(oid, d) {
+      let typeId = 'n' + string(d.num);
+      let t = get(/databases/$(database)/documents/objects/$(oid)/types/$(typeId)).data;
+      return d.num is int && d.num > 0 && d.get('unitArea', null) is number && d.unitArea > 0
+        && t.num == d.num && d.unitArea == t.w * t.h;
+    }
+    function validMark(oid, d) {
+      return d.kind in ['cut', 'glue'] && hasRole(d.kind)
+        && d.by == request.auth.uid && d.q is int && d.q >= -500 && d.q <= 500
+        && 'shift' in d && ownOpenShift(d.shift)
+        && (get(shiftPath(d.shift)).data.get('markAreas', false)
+          ? validUnitArea(oid, d)
+          : !('unitArea' in d) && (isManager() || !hasAssignment()));
     }
     // Сумма смены должна совпадать с «площадь × цена» (допуск 1 ₽ на округление)
     function sumMatches(d) {
@@ -96,33 +127,47 @@ service cloud.firestore {
       allow write: if isManager();
     }
 
+    match /objectAssignments/{uid} {
+      allow get: if isManager() || (signedIn() && request.auth.uid == uid);
+      allow list: if isManager();
+      allow create: if validAssignment(request.resource.data) && (
+        isManager() || (signedIn() && request.auth.uid == uid && request.resource.data.objectIds == []
+          && !exists(/databases/$(database)/documents/users/$(uid))
+          && getAfter(/databases/$(database)/documents/users/$(uid)).data.emailPending == true));
+      allow update: if isManager() && validAssignment(request.resource.data);
+    }
+
     // Объекты, окна, кабинеты — пишет только тот, у кого есть право «Замер»
     // Удалять объекты и кабинеты может только руководство
     match /objects/{oid} {
-      allow read: if approved();
-      allow create, update: if hasRole('measure');
+      allow get: if canAccessObject(oid);
+      allow list: if isManager() || (approved() && !hasAssignment());
+      allow create: if hasRole('measure') && (isManager() || !hasAssignment());
+      allow update: if (isManager() && validObjectRename())
+        || (canAccessObject(oid) && hasRole('measure')
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['floors'])
+          && request.resource.data.floors is list);
       allow delete: if isManager();
       // окна: замерщик только добавляет новые, менять и удалять размеры может руководство
-      match /types/{t} { allow read: if approved(); allow create: if hasRole('measure'); allow update, delete: if isManager(); }
+      match /types/{t} { allow read: if canAccessObject(oid); allow create: if canAccessObject(oid) && hasRole('measure'); allow update, delete: if isManager(); }
       match /rooms/{r} {
-        allow read: if approved();
-        allow create, update: if hasRole('measure');
+        allow read: if canAccessObject(oid);
+        allow create, update: if canAccessObject(oid) && hasRole('measure');
         allow delete: if isManager();
       }
       // Отметки нарезки и оклейки: только своим именем, только с нужным правом,
       // разумное количество и только в свою открытую смену
       match /log/{l} {
-        allow read: if approved();
-        allow create: if request.resource.data.kind in ['cut', 'glue']
-          && hasRole(request.resource.data.kind)
-          && request.resource.data.by == request.auth.uid
-          && request.resource.data.q is int
-          && request.resource.data.q >= -500 && request.resource.data.q <= 500
-          && ('shift' in request.resource.data) && ownOpenShift(request.resource.data.shift);
+        allow read: if canAccessObject(oid);
+        allow create: if canAccessObject(oid) && validMark(oid, request.resource.data);
         allow delete: if isManager();
       }
     }
 
+    // A worker can read their own marks by shift after reassignment.
+    match /{path=**}/log/{mark} {
+      allow list: if isManager() || (approved() && resource.data.by == request.auth.uid);
+    }
 
     // Смены: сотрудник видит и закрывает только свои; цену подставить нельзя — она проверяется здесь
     function validShiftCounts(d) {
@@ -141,11 +186,14 @@ service cloud.firestore {
         && request.resource.data.uid == request.auth.uid
         && request.resource.data.end == null
         && request.resource.data.bonus == 0
+        && (request.resource.data.get('markAreas', false) == true
+          || (!('markAreas' in request.resource.data) && (isManager() || !hasAssignment())))
         && validShiftCounts(request.resource.data)
         && validShiftComment(request.resource.data)
         && request.resource.data.priceCut == expPrice('cut')
         && request.resource.data.priceGlue == expPrice('glue');
-      allow update: if validShiftComment(request.resource.data) && (
+      allow update: if validShiftComment(request.resource.data)
+        && request.resource.data.get('markAreas', false) == resource.data.get('markAreas', false) && (
         (isManager() && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['employeeComment'])) ||
         (signedIn()
         && resource.data.uid == request.auth.uid
