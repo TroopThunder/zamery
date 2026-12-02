@@ -1,7 +1,7 @@
 /* ---------- удобства: переименование, поиск, смена, Excel ---------- */
 // Размеры уже записанных окон меняет и удаляет только руководство; замерщик только добавляет
 const canEditTypes = () => isManager();
-let renameTarget = null, roomQuery = "";
+let renameTarget = null, renameObjectId = null, roomQuery = "";
 
 function afterRender(){
   applyTabAccess();
@@ -12,7 +12,9 @@ function afterRender(){
   $("roomActions").classList.toggle("hidden", !m || !r);
   if (renameTarget === "room" && (!m || !r)) $("renameBox").classList.add("hidden");
   if (!m) document.querySelectorAll("#roomItems .qty button").forEach(b => b.remove());
-  $("objRename").classList.toggle("hidden", !m || !curObj);
+  const mayRenameObject = isManager() && !!curObj;
+  $("objRename").classList.toggle("hidden", !mayRenameObject);
+  if (!mayRenameObject || renameObjectId !== curObj) $("objRenameRow").classList.add("hidden");
   $("floorTools").classList.toggle("hidden", !m || curFloor === null);
   // удалять кабинеты может только руководство (так же проверяет база)
   const del = $("roomDel"), path = r ? roomPath(r.id) : "";
@@ -66,11 +68,14 @@ $("roomSearch").addEventListener("input", e => { roomQuery = e.target.value; ren
 
 /* переименование объекта, этажа, кабинета */
 $("objRename").onclick = () => {
+  if (!isManager()) return;
   const o = objects.find(o => o.id === curObj); if (!o) return;
+  renameObjectId = o.id;
   $("objRenameInput").value = o.name || ""; $("objRenameRow").classList.remove("hidden"); $("objRenameInput").focus();
 };
 $("objRenameCancel").onclick = () => $("objRenameRow").classList.add("hidden");
 $("objRenameGo").onclick = async () => {
+  if (!isManager() || !curObj || renameObjectId !== curObj) return;
   const name = $("objRenameInput").value.trim(); if (!name) { toast("Введите название"); return; }
   try { await db.doc(objPath()).update({name}); $("objRenameRow").classList.add("hidden"); toast("Объект переименован"); } catch(e) { toast(errMsg(e)); }
 };
@@ -208,16 +213,21 @@ async function computeLive(){
   try {
     const acc = {};
     for (const [oid, arr] of Object.entries(liveLogs)) {
-      let t = await objTypes(oid);
-      if (arr.some(x => !t[x.num])) { delete typesCache[oid]; t = await objTypes(oid); }   // появились новые окна
+      const oldMarks = arr.filter(x => x.unitArea == null);
+      let t = oldMarks.length ? await objTypes(oid) : {};
+      if (oldMarks.some(x => !t[x.num])) { delete typesCache[oid]; t = await objTypes(oid); }
       for (const x of arr) {
         const a = acc[x.shift] || (acc[x.shift] = {cut: 0, glue: 0, cutN: 0, glueN: 0, last: 0});
-        const tp = t[x.num]; if (!tp || !(x.kind === "cut" || x.kind === "glue")) continue;
-        a[x.kind] += x.q * tp.w * tp.h / 10000; a[x.kind + "N"] += x.q; a.last = Math.max(a.last, x.at || 0);
+        const tp = t[x.num], area = x.unitArea ?? (tp && tp.w * tp.h);
+        if (!Number.isFinite(area) || !(x.kind === "cut" || x.kind === "glue")) continue;
+        a[x.kind] += x.q * area / 10000; a[x.kind + "N"] += x.q; a.last = Math.max(a.last, x.at || 0);
       }
     }
     liveInfo = acc;
-    for (const s of shifts.filter(s => !s.end)) { const a = acc[s.id]; shiftWork[s.id] = {cut: Math.max(0, a ? a.cut : 0), glue: Math.max(0, a ? a.glue : 0)}; }
+    for (const s of shifts.filter(s => !s.end && (s.id !== myShift?.id || s.markAreas !== true))) {
+      const a = acc[s.id];
+      shiftWork[s.id] = {cut: Math.max(0, a?.cut || 0), glue: Math.max(0, a?.glue || 0), cutCount: Math.max(0, a?.cutN || 0), glueCount: Math.max(0, a?.glueN || 0)};
+    }
     render();
   } catch(e) {}
   liveBusy = false;

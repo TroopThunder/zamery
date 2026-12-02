@@ -44,6 +44,10 @@ async function objTypes(oid){
   return typesCache[oid] = t;
 }
 async function loadShiftWork(s, fresh = false){
+  if (s.markAreas === true) {
+    const snap = await (fresh ? readConfirmedDocs : F.getDocs)(shiftMarks(s));
+    return summarizeShiftMarks(snap);
+  }
   const res = {cut: 0, glue: 0, cutCount: 0, glueCount: 0};
   const read = fresh ? readConfirmedDocs : F.getDocs;
   const list = fresh ? (await read(F.collection(fs, "objects"))).docs : objects;
@@ -67,6 +71,32 @@ async function loadShiftWork(s, fresh = false){
   res.glueCount = Math.max(0, res.glueCount);
   return res;
 }
+function shiftMarks(s){
+  return F.query(F.collectionGroup(fs, "log"), F.where("shift", "==", s.id), F.where("by", "==", s.uid));
+}
+function summarizeShiftMarks(snap){
+  const result = {cut: 0, glue: 0, cutCount: 0, glueCount: 0};
+  for (const doc of snap.docs) {
+    const x = doc.data();
+    if (x.kind !== "cut" && x.kind !== "glue") continue;
+    if (!Number.isFinite(x.unitArea) || x.unitArea <= 0) throw {code: "shift-missing-size"};
+    result[x.kind] += x.q * x.unitArea / 10000;
+    result[x.kind + "Count"] += x.q;
+  }
+  for (const key of Object.keys(result)) result[key] = Math.max(0, result[key]);
+  return result;
+}
+let shiftMarksSub = null;
+function watchShiftMarks(s){
+  shiftMarksSub?.();
+  shiftMarksSub = null;
+  if (s?.markAreas !== true) return;
+  shiftMarksSub = F.onSnapshot(shiftMarks(s), {includeMetadataChanges: true}, snap => {
+    if (myShift?.id !== s.id || snap.metadata.fromCache || snap.metadata.hasPendingWrites) return;
+    try { shiftWork[s.id] = summarizeShiftMarks(snap); render(); }
+    catch(e) { toast(errMsg(e)); }
+  }, e => toast("Не удалось загрузить отметки смены: " + errMsg(e)));
+}
 async function readConfirmedDocs(ref){
   const snap = await F.getDocsFromServer(ref);
   if (snap.metadata.hasPendingWrites) throw {code: "pending-writes"};
@@ -76,6 +106,7 @@ let swTimer = null, swGeneration = 0;
 function scheduleShiftWork(delay = 1500){
   const s = myShift;
   if (!s || !objectsLoaded) return;
+  if (s.markAreas === true) return;
   const generation = ++swGeneration;
   clearTimeout(swTimer);
   swTimer = setTimeout(async () => {
@@ -110,14 +141,16 @@ async function loadAllWork(){
   try {
     const acc = {};
     for (const o of objects) {
-      const t = await objTypes(o.id);
-      (await F.getDocs(F.collection(fs, `objects/${o.id}/log`))).forEach(d => {
-        const x = d.data(); if (!x.shift || !(x.kind === "cut" || x.kind === "glue")) return;
-        const tp = t[x.num]; if (!tp) return;
+      const logs = (await F.getDocs(F.collection(fs, `objects/${o.id}/log`))).docs.map(d => d.data());
+      const t = logs.some(x => x.shift && x.unitArea == null) ? await objTypes(o.id) : {};
+      for (const x of logs) {
+        if (!x.shift || !(x.kind === "cut" || x.kind === "glue")) continue;
+        const tp = t[x.num], area = x.unitArea ?? (tp && tp.w * tp.h);
+        if (!Number.isFinite(area)) continue;
         const work = acc[x.shift] ||= {cut: 0, glue: 0, cutCount: 0, glueCount: 0};
-        work[x.kind] += x.q * tp.w * tp.h / 10000;
+        work[x.kind] += x.q * area / 10000;
         work[x.kind + "Count"] += x.q;
-      });
+      }
     }
     for (const work of Object.values(acc)) {
       for (const key of Object.keys(work)) work[key] = Math.max(0, work[key]);
@@ -133,7 +166,7 @@ async function openShift(){
   if (!amOwner && !pricesLoaded) { toast("Подождите, загружаю цены…"); return; }
   const pr = pricesFor(myId);
   const ref = F.doc(F.collection(fs, "shifts"));
-  const body = {uid: myId, name: me.name, start: Date.now(), end: null, priceCut: pr.cut, priceGlue: pr.glue, bonus: 0, bonusNote: "", cutArea: 0, glueArea: 0, sum: 0};
+  const body = {uid: myId, name: me.name, start: Date.now(), end: null, priceCut: pr.cut, priceGlue: pr.glue, bonus: 0, bonusNote: "", cutArea: 0, glueArea: 0, sum: 0, markAreas: true};
   try { await F.setDoc(ref, body); toast("Смена открыта — можно работать"); }
   catch(e) { toast(String(e.code).includes("permission") ? "Не удалось открыть смену. Возможно, владелец ещё не указал цены." : errMsg(e)); }
 }
@@ -295,7 +328,8 @@ function renderShift(){
       comment,
       el("div", {className: "empty", id: "shiftCommentHint", textContent: "Необязательно. Сохранится при закрытии смены."}));
     const row = el("div", {className: "row"});
-    const ref = el("button", {className: "sec", textContent: "Обновить"}); ref.onclick = () => scheduleShiftWork(0);
+    const ref = el("button", {className: "sec", textContent: "Обновить"});
+    ref.onclick = () => myShift?.markAreas === true ? watchShiftMarks(myShift) : scheduleShiftWork(0);
     const b = el("button", {textContent: closingShift ? "Закрываю смену…" : "Закрыть смену", disabled: closingShift});
     b.onclick = () => confirmTap(b, closeShift);
     row.append(b, ref); card.append(row);
@@ -313,6 +347,57 @@ function renderShift(){
 
 /* ---------- Управление (только владелец) ---------- */
 let adminPeriod = "7", adminUser = null;
+let assignmentDraft = null, assignmentPanelUid = null;
+function renderObjectAssignment(uid){
+  if (!assignmentsLoaded || !shiftsLoaded || !objectsLoaded) return el("div", {className: "empty", textContent: "Загружаем назначения объектов…"});
+  const current = objectAssignments[uid] ?? null;
+  const legacyOpenShift = shifts.some(s => s.uid === uid && !s.end && s.markAreas !== true);
+  const draft = assignmentDraft?.uid === uid ? assignmentDraft : null;
+  const panel = el("details", {open: assignmentPanelUid === uid}, el("summary", {
+    textContent: current === null ? "Объекты · общий доступ" : `Объекты · назначено ${current.length}`
+  }));
+  const choices = el("div", {className: "chips"});
+  panel.append(choices);
+  const selected = new Set(draft?.ids || current || []);
+  if (current === null) panel.append(el("div", {className: "empty", textContent: "Выберите объекты и сохраните, чтобы ограничить доступ сотрудника."}));
+  if (legacyOpenShift) panel.append(el("div", {className: "notice", textContent: "Сначала закройте смену, открытую до обновления."}));
+  const save = el("button", {className: "sec", textContent: "Сохранить объекты", disabled: legacyOpenShift});
+  for (const o of objects) {
+    const cb = el("input", {type: "checkbox", checked: selected.has(o.id)});
+    cb.onchange = () => {
+      if (cb.checked) selected.add(o.id); else selected.delete(o.id);
+      assignmentDraft = {uid, ids: [...selected], base: draft ? draft.base : current};
+    };
+    choices.append(el("label", {}, cb, o.name));
+  }
+  panel.ontoggle = () => { if (panel.isConnected) assignmentPanelUid = panel.open ? uid : null; };
+  save.onclick = async () => {
+    if (shifts.some(s => s.uid === uid && !s.end && s.markAreas !== true)) { toast("Сначала закройте прежнюю смену."); return; }
+    const ids = objects.map(o => o.id).filter(id => selected.has(id)).sort();
+    save.disabled = true;
+    try {
+      const ref = F.doc(fs, "objectAssignments", uid);
+      const base = assignmentDraft?.uid === uid ? assignmentDraft.base : current;
+      await F.runTransaction(fs, async tx => {
+        const snapshot = await tx.get(ref);
+        if (JSON.stringify(snapshot.exists() ? snapshot.data().objectIds : null) !== JSON.stringify(base)) {
+          throw {code: "assignment-changed"};
+        }
+        tx.set(ref, {objectIds: ids});
+      });
+      assignmentDraft = null;
+      render();
+      toast("Объекты сохранены");
+    } catch(e) {
+      if (e.code === "assignment-changed") {
+        assignmentDraft = null; render(); toast("Назначения уже изменились. Откройте список заново.");
+      } else toast(errMsg(e));
+    } finally { save.disabled = false; }
+  };
+  panel.append(save);
+  return panel;
+}
+
 function renderAdmin(){
   const box = $("tab-admin"); box.innerHTML = "";
   if (!isManager()) return;
@@ -347,7 +432,7 @@ function renderAdmin(){
     const sel = el("select", {id: "admUserSel"});
     for (const [id, u] of list) sel.append(el("option", {value: id, textContent: (u.name || "Без имени") + (id === ownerUid ? " ★" : u.emailPending ? " — подтверждает почту" : u.approved ? "" : " — ждёт доступа")}));
     sel.value = adminUser;
-    sel.onchange = () => { adminUser = sel.value; render(); };
+    sel.onchange = () => { adminUser = sel.value; assignmentDraft = assignmentPanelUid = null; render(); };
     uc.append(el("label", {htmlFor: "admUserSel", textContent: `Выберите сотрудника (всего ${list.length}${pend ? `, ждут доступа: ${pend}` : ""})`}), sel);
   }
   for (const [id, u] of list.filter(([id]) => id === adminUser)) {
@@ -394,6 +479,7 @@ function renderAdmin(){
       el("div", {className: "row"}, el("b", {className: "grow", textContent: (u.name || "Без имени") + (id === myId ? " (вы)" : "")}),
         el("span", {className: "pill" + (isOwn || u.approved ? " ok" : ""), textContent: isOwn ? "★" : u.emailPending ? "подтверждает почту" : u.approved ? "работает" : "ждёт доступа"})),
       ...rights,
+      ...(isOwn || cur.has("manager") ? [] : [renderObjectAssignment(id)]),
       el("div", {className: "grid2"},
         el("div", {}, el("label", {htmlFor: rc.id, textContent: "Нарезка, ₽/м²"}), rc),
         el("div", {}, el("label", {htmlFor: rg.id, textContent: "Оклейка, ₽/м²"}), rg)),

@@ -298,6 +298,7 @@ async function createRegistrationProfile(user){
     await F.runTransaction(fs, async tx => {
       if (!(await tx.get(ref)).exists()) {
         tx.set(ref, {name, roles: [], approved: false, created: Date.now(), emailPending: true});
+        tx.set(F.doc(fs, "objectAssignments", user.uid), {objectIds: []});
       }
     });
     saveRegistrationDraft(null);
@@ -546,6 +547,56 @@ function gate(){
   }
 }
 
+let objectAssignmentIds = null, objectAssignments = {}, objectSubs = [], objectLoadGeneration = 0;
+let assignmentsLoaded = false, shiftsLoaded = false;
+function canCreateObject(){
+  return allowed("measure") && (isManager() || objectAssignmentIds === null);
+}
+function watchObjects(ids){
+  objectSubs.forEach(stop => stop()); objectSubs = [];
+  const generation = ++objectLoadGeneration;
+  objectsLoaded = false;
+  if (ids) objects = objects.filter(o => ids.includes(o.id));
+  if (ids && curObj && !ids.includes(curObj)) openObject(null);
+  const timer = setTimeout(() => { if (generation === objectLoadGeneration && !objectsLoaded) status("База пока не отвечает — проверьте интернет."); }, 10000);
+  function update(list, fromCache){
+    if (generation !== objectLoadGeneration) return;
+    objects = list.sort((a, b) => (b.created || 0) - (a.created || 0));
+    if (!fromCache) {
+      objectsLoaded = true;
+      clearTimeout(timer);
+      if (myShift && myShift.markAreas !== true) scheduleShiftWork(0);
+      status(objects.length ? "" : ids ? "Вам пока не назначен доступный объект. Обратитесь к руководителю." :
+        canCreateObject() ? "Создайте первый объект кнопкой «Новый»." : "Объектов пока нет.");
+    }
+    if (!objects.some(o => o.id === curObj)) {
+      let saved = null; try { saved = localStorage.getItem("zamery-obj"); } catch(e) {}
+      const next = objects.find(o => o.id === saved)?.id || objects[0]?.id || null;
+      if (curObj !== next) { openObject(next); return; }
+    }
+    render();
+  }
+  if (ids === null) {
+    objectSubs.push(F.onSnapshot(F.collection(fs, "objects"), {includeMetadataChanges: true}, q =>
+      update(q.docs.map(d => ({id: d.id, ...d.data()})), q.metadata.fromCache), e => {
+      clearTimeout(timer); status("Не удалось загрузить список объектов: " + errMsg(e));
+    }));
+    return;
+  }
+  if (!ids.length) { update([], false); return; }
+  const snapshots = new Map();
+  function publish(){
+    if (snapshots.size === ids.length) {
+      const current = [...snapshots.values()];
+      update(current.filter(s => s?.exists()).map(s => ({id: s.id, ...s.data()})), current.some(s => s?.metadata.fromCache));
+    }
+  }
+  for (const id of ids) objectSubs.push(F.onSnapshot(F.doc(fs, "objects", id), {includeMetadataChanges: true}, d => {
+    if (d.metadata.fromCache && !d.exists()) return;
+    snapshots.set(id, d); publish();
+  }, () => { snapshots.set(id, null); publish(); }));
+}
+
 function startData(){
   dataStarted = true;
   db = makeDb();
@@ -562,28 +613,36 @@ function startData(){
   // личные ставки: руководство видит все, сотрудник — только свою
   if (startedAsManager) gsubs.push(F.onSnapshot(F.collection(fs, "rates"), q => { rates = {}; q.forEach(d => rates[d.id] = d.data()); render(); }, () => {}));
   else gsubs.push(F.onSnapshot(F.doc(fs, "rates/" + myId), d => { rates = d.exists() ? {[myId]: d.data()} : {}; render(); }, () => {}));
-  gsubs.push(F.onSnapshot(sq, q => {
+  gsubs.push(F.onSnapshot(sq, {includeMetadataChanges: true}, q => {
+    if (!q.metadata.fromCache) shiftsLoaded = true;
     shifts = q.docs.map(d => ({id: d.id, ...d.data()}));
-    const was = myShift && myShift.id;
+    const was = myShift?.id;
     myShift = shifts.find(s => s.uid === myId && !s.end) || null;
-    if (myShift && myShift.id !== was) scheduleShiftWork(0);
-    render();
-  }, e => toast("Не удалось загрузить смены: " + errMsg(e))));
-  // объекты
-  const timer = setTimeout(() => status("База пока не отвечает — проверьте интернет. Внесённые данные сохранятся, когда связь появится."), 10000);
-  gsubs.push(F.onSnapshot(F.collection(fs, "objects"), {includeMetadataChanges: true}, q => {
-    objects = q.docs.map(d => ({id: d.id, ...d.data()})).sort((a, b) => (b.created || 0) - (a.created || 0));
-    // Смена может загрузиться раньше объектов; пересчитать её объём после каждого обновления списка объектов.
-    if (!q.metadata.fromCache) objectsLoaded = true;
-    if (myShift && objectsLoaded) scheduleShiftWork(0);
-    if (!q.metadata.fromCache) { clearTimeout(timer); status(objects.length ? "" : (allowed("measure") ? "Создайте первый объект кнопкой «Новый»." : "Объектов пока нет.")); }
-    if (!curObj || !objects.find(o => o.id === curObj)) {
-      let saved = null; try { saved = localStorage.getItem("zamery-obj"); } catch(e) {}
-      const pick = objects.find(o => o.id === saved) || objects[0];
-      if (pick && pick.id !== curObj) { openObject(pick.id); return; }
+    if (myShift?.id !== was) {
+      watchShiftMarks(myShift);
+      if (myShift && myShift.markAreas !== true) scheduleShiftWork(0);
     }
     render();
-  }, e => { clearTimeout(timer); status("Не удалось подключиться к базе: " + errMsg(e)); }));
+  }, e => toast("Не удалось загрузить смены: " + errMsg(e))));
+  if (startedAsManager) {
+    watchObjects(null);
+    gsubs.push(F.onSnapshot(F.collection(fs, "objectAssignments"), {includeMetadataChanges: true}, q => {
+      objectAssignments = Object.fromEntries(q.docs.map(d => [d.id, d.data().objectIds]));
+      if (!q.metadata.fromCache) assignmentsLoaded = true;
+      render();
+    }, e => toast("Не удалось загрузить назначения: " + errMsg(e))));
+  } else {
+    let lastIds;
+    gsubs.push(F.onSnapshot(F.doc(fs, "objectAssignments", myId), {includeMetadataChanges: true}, d => {
+      if (d.metadata.fromCache && !d.exists()) return;
+      const ids = d.exists() ? d.data().objectIds.filter(id => typeof id === "string" && id && !id.includes("/")) : null;
+      const key = JSON.stringify(ids);
+      if (key === lastIds) return;
+      lastIds = key;
+      objectAssignmentIds = ids;
+      watchObjects(ids);
+    }, e => status("Не удалось загрузить назначения: " + errMsg(e))));
+  }
   // пока смена открыта, раз в минуту обновляем время на экране
   setInterval(() => { if (myShift && !$("tab-shift").classList.contains("hidden")) render(); }, 60000);
 }

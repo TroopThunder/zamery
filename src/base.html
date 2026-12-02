@@ -527,6 +527,7 @@ function openObject(id){
   render();
   if (!id) return;
   const timer = setTimeout(() => { if (!typesLoaded || !roomsLoaded) status("Данные пока не загрузились — возможно, нет интернета. Показываю то, что есть."); }, 10000);
+  unsubs.push(() => clearTimeout(timer));
   const done = () => { if (typesLoaded && roomsLoaded) { clearTimeout(timer); status(""); } };
   unsubs.push(db.collection(objPath() + "/types").onSnapshot(s => {
     types = {};
@@ -597,12 +598,17 @@ async function mark(kind, n, q, opt = {}){
   }
   const ref = db.collection(objPath() + "/log").doc();
   const entry = {kind, num: Number(n), q, by: myId || "", at: Date.now(), shift: shift.id};
+  if (shift.markAreas === true) {
+    const type = types[n];
+    if (!type || !Number.isFinite(type.w * type.h) || type.w * type.h <= 0) { toast("Не удалось загрузить размеры окна. Обновите объект."); return false; }
+    entry.unitArea = type.w * type.h;
+  }
   if (opt.reset) entry.reset = true;
   if (opt.room) entry.room = opt.room;
   log.push({id: ref.id, ...entry}); pendingMarks++; render();
   if (!opt.silent) toast("Сохраняю отметку…");
   try {
-    await ref.set(entry); scheduleShiftWork(); if (!opt.silent) toast(opt.reset ? `${code(n)}: сброшено до 0` : `${KIND[kind].verb}: ${code(n)} +${q} шт`);
+    await ref.set(entry); if (shift.markAreas !== true) scheduleShiftWork(); if (!opt.silent) toast(opt.reset ? `${code(n)}: сброшено до 0` : `${KIND[kind].verb}: ${code(n)} +${q} шт`);
     return true;
   }
   catch(e) { log = log.filter(x => x.id !== ref.id); render(); toast(errMsg(e)); }
@@ -1121,10 +1127,15 @@ function renderAll(){
   if (!objects.length) sel.append(el("option", {value: "", textContent: "— объектов пока нет —"}));
   for (const o of objects) sel.append(el("option", {value: o.id, textContent: o.name}));
   sel.value = curObj || "";
+  sel.disabled = objects.length < 2;
   const has = !!curObj;
   for (const id of ["tabs", "tab-measure", "tab-types", "tab-cut", "tab-glue", "tab-summary"]) $(id).style.opacity = has ? "" : ".4";
   $("tabs").style.pointerEvents = has ? "" : "none";
-  for (const b of document.querySelectorAll("#objNewBtn,#objCreate,#addSize,#copyBtn,#floorCreate,#roomCreate")) b.disabled = !allowed("measure");
+  const createObjectAllowed = typeof canCreateObject === "function" ? canCreateObject() : allowed("measure");
+  $("objNewBtn").classList.toggle("hidden", !createObjectAllowed);
+  if (!createObjectAllowed) $("objNewRow").classList.add("hidden");
+  $("objCreate").disabled = !createObjectAllowed;
+  for (const b of document.querySelectorAll("#addSize,#copyBtn,#floorCreate,#roomCreate")) b.disabled = !allowed("measure");
 
   // этажи
   const fc = $("floorChips"); fc.innerHTML = "";
