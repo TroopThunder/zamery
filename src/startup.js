@@ -44,6 +44,7 @@ function authError(e, action){
 }
 // Для временной остановки регистрации и привязки выключите флаг и пересоберите сайт.
 const emailEnrollmentEnabled = true;
+const emailSpamHint = "Если письмо не пришло, проверьте папку «Спам».";
 let authMode = "login";
 let registrationDraft;
 const registrationKey = "glixpro-email-registration";
@@ -265,7 +266,7 @@ $("aForm").onsubmit = async e => {
     if (mode === "reset") {
       try { await A.sendPasswordResetEmail(auth, email); }
       catch(error) { if (error.code !== "auth/user-not-found") throw error; }
-      msg.textContent = "Если к этому адресу привязан аккаунт, на почту придёт ссылка для сброса пароля.";
+      msg.textContent = `Если к этому адресу привязан аккаунт, на почту придёт ссылка для сброса пароля. ${emailSpamHint}`;
     } else if (mode === "login") {
       const credential = await A.signInWithEmailAndPassword(auth, isRealEmail(email) ? email : await nameToEmail(name), pass);
       rememberAccount(credential.user, entered);
@@ -343,7 +344,7 @@ async function runEmailCheck(action){
 $("waitCheckEmail").onclick = () => runEmailCheck(confirmRegistrationEmail);
 $("waitResendEmail").onclick = () => runEmailCheck(async user => {
   await A.sendEmailVerification(user);
-  showAccountMessage("waitMsg", "Письмо отправлено. Проверьте также папку «Спам».");
+  showAccountMessage("waitMsg", "Письмо отправлено.");
 });
 
 $("editName").onclick = () => {
@@ -468,7 +469,7 @@ $("accountForm").onsubmit = async e => {
     $("accountPass").value = "";
     $("accountForm").classList.add("hidden");
     $("accountLink").setAttribute("aria-expanded", "false");
-    showAccountMessage("accountMsg", "Письмо отправлено. Подтвердите адрес по ссылке, затем входите по email с текущим паролем.");
+    showAccountMessage("accountMsg", `Письмо отправлено. Подтвердите адрес по ссылке, затем входите по email с текущим паролем. ${emailSpamHint}`);
   } catch(error) { showAccountMessage("accountMsg", authError(error, "link")); }
   finally { $("accountPass").value = ""; button.disabled = false; }
 };
@@ -521,7 +522,7 @@ function gate(){
     view("waitView");
     const pendingEmail = me?.emailPending === true;
     $("waitTitle").textContent = pendingEmail ? "Подтвердите почту" : "Завершение регистрации";
-    $("waitText").textContent = pendingEmail ? "Откройте ссылку из письма, затем вернитесь сюда и нажмите «Я подтвердил почту»." :
+    $("waitText").textContent = pendingEmail ? `Откройте ссылку из письма, затем вернитесь сюда и нажмите «Я подтвердил почту». ${emailSpamHint}` :
       creatingProfile ? "Сохраняем данные для регистрации." : "Завершите создание профиля, чтобы получить письмо.";
     $("waitEmailControls").classList.toggle("hidden", !pendingEmail);
     $("waitRetryProfile").classList.toggle("hidden", pendingEmail || creatingProfile);
